@@ -48,3 +48,17 @@
 ## 4. 프로젝트별 규칙
 
 초기에는 프로젝트별 값을 비워 둔다. 확인·승인된 목적, 기술 스택, 문서 정본과 우선순위, 저장소와 브랜치 정책, 실행·검증 명령, 제품 불변식 및 외부 작업 범위를 필요한 항목만 추가한다. 값이 없다는 사실을 제품 결정이나 임의 기본값을 만드는 근거로 사용하지 않는다.
+
+## Agent skills
+
+### Issue tracker
+
+이슈는 이 저장소의 GitHub Issues에서 관리하고 `gh` CLI로 조작한다. 자세한 내용은 `docs/agents/issue-tracker.md`를 참조한다.
+
+### Triage labels
+
+기본 triage 라벨(`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`)을 사용한다. 자세한 내용은 `docs/agents/triage-labels.md`를 참조한다.
+
+### Domain docs
+
+단일 컨텍스트(single-context)다. 용어집은 루트 `GLOSSARY.md`, ADR은 `docs/adrs/`에 둔다. 자세한 내용은 `docs/agents/domain.md`를 참조한다.
