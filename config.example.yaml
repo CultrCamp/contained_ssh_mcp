@@ -1,0 +1,50 @@
+# Copy this file to config.yaml (ignored by git) and adjust the values.
+# Example addresses use the RFC 5737 documentation range.
+api_key: "change-me-to-a-random-token"   # required for --transport http
+
+http:
+  host: "127.0.0.1"
+  port: 8000
+  path: "/mcp"
+
+ssh:
+  # Defaults applied to every server unless overridden below.
+  # user: "ops"
+  port: 22
+  # identity_file: "~/.ssh/id_ed25519"
+  # known_hosts: "~/.ssh/known_hosts"
+  connect_timeout_seconds: 10
+  command_timeout_seconds: 30
+  strict_host_key_checking: "yes"   # "yes" or "accept-new"
+
+servers:
+  # alias -> host. Only aliases are exposed through MCP.
+  server1: "192.0.2.10"
+  server2:
+    host: "192.0.2.11"
+    # user: "root"
+    # port: 2222
+    # identity_file: "~/.ssh/id_ed25519"
+    # known_hosts: "~/.ssh/known_hosts"
+
+commands:
+  podman_ps:
+    command: "podman ps"
+    servers: ["server1"]       # omit or [] = all servers
+    description: "List containers on server1."
+  podman_inspect:
+    command: "podman inspect {image_name}"
+    parameters:
+      image_name:
+        type: "string"
+        description: "Container name or image reference."
+        pattern: "[A-Za-z0-9_./:@%+=,-]+"
+  podman_logs:
+    command: "podman logs --tail {lines} {container}"
+    parameters:
+      lines:
+        type: "int"
+        default: 100
+      container:
+        type: "string"
+        pattern: "[a-z0-9-]+"
