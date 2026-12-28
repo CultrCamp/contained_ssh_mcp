@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -11,6 +12,8 @@ from mcp.types import CallToolResult, TextContent, Tool as MCPTool
 
 from .config import PLACEHOLDER_PATTERN, AppConfig, CommandConfig
 from .ssh import CommandOutput, SSHExecutor, SSHError, SSHTimeoutError
+
+logger = logging.getLogger(__name__)
 
 
 class ParameterError(ValueError):
@@ -115,7 +118,9 @@ class SSHCommandServer(MCPServer):
         )
         self._config = config
         self._tools = build_tool_specs(config)
-        self._runner: CommandRunner = runner or SSHExecutor(config.ssh, config.servers)
+        self._runner: CommandRunner = runner or SSHExecutor(
+            config.ssh, config.servers, base_dir=config.base_dir
+        )
 
     async def list_tools(self) -> list[MCPTool]:
         return [
@@ -137,23 +142,41 @@ class SSHCommandServer(MCPServer):
         arguments: dict[str, Any],
         context: Any = None,
     ) -> CallToolResult:
+        logger.debug("tool call received: name=%s arguments=%r", name, arguments)
         spec = self._tools.get(name)
         if spec is None:
+            logger.warning("unknown tool requested: %s", name)
             return _error_result(f"Unknown tool: {name}")
 
         try:
             server_alias, remote_command = prepare_command(spec, arguments or {})
         except ParameterError as exc:
+            logger.warning("tool %s rejected: %s", name, exc)
             return _error_result(str(exc))
 
         timeout = spec.command.timeout_seconds or self._config.ssh.command_timeout_seconds
+        logger.debug(
+            "tool %s on server %s: executing %r (timeout=%ss)",
+            name,
+            server_alias,
+            remote_command,
+            timeout,
+        )
         try:
             output = await self._runner.run(server_alias, remote_command, timeout)
         except SSHTimeoutError as exc:
+            logger.warning("tool %s on server %s failed: %s", name, server_alias, exc)
             return _error_result(str(exc))
         except SSHError as exc:
+            logger.warning("tool %s on server %s failed: %s", name, server_alias, exc)
             return _error_result(str(exc))
 
+        logger.info(
+            "tool %s on server %s completed with exit_code=%s",
+            name,
+            server_alias,
+            output.exit_code,
+        )
         return CallToolResult(
             content=[TextContent(type="text", text=format_output(server_alias, output))],
             is_error=False,

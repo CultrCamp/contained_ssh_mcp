@@ -1,6 +1,7 @@
 # Copy this file to config.yaml (ignored by git) and adjust the values.
 # Example addresses use the RFC 5737 documentation range.
 api_key: "change-me-to-a-random-token"   # required for --transport http
+log_level: "INFO"                         # DEBUG, INFO, WARNING, ERROR
 
 http:
   host: "127.0.0.1"
@@ -11,8 +12,8 @@ ssh:
   # Defaults applied to every server unless overridden below.
   # user: "ops"
   port: 22
-  # identity_file: "~/.ssh/id_ed25519"
-  # known_hosts: "~/.ssh/known_hosts"
+  # identity_file: "./id_ed25519"
+  # known_hosts: "./known_hosts"
   connect_timeout_seconds: 10
   command_timeout_seconds: 30
   strict_host_key_checking: "yes"   # "yes" or "accept-new"
@@ -24,8 +25,9 @@ servers:
     host: "192.0.2.11"
     # user: "root"
     # port: 2222
-    # identity_file: "~/.ssh/id_ed25519"
-    # known_hosts: "~/.ssh/known_hosts"
+    # identity_file: "./id_ed25519"
+    # known_hosts: "./known_hosts"
+    # password: "change-me"       # alternative to identity_file; stored in plaintext
 
 commands:
   podman_ps:

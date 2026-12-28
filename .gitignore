@@ -12,6 +12,7 @@ build/
 config.yaml
 config.local.yaml
 *.local.yaml
+known_hosts
 .env
 .env.*
 !.env.example

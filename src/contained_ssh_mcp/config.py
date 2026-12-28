@@ -8,13 +8,22 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 ALIAS_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 TOOL_NAME_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 HOST_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:%\[\]-]*$")
 USER_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
-API_KEY_PATTERN = re.compile(r"^[A-Za-z0-9\-._~+/]+=*$")
+# Printable, non-whitespace ASCII so tokens with symbols such as `$`, `%`, `*` work.
+API_KEY_PATTERN = re.compile(r"^[\x21-\x7E]+$")
 PLACEHOLDER_PATTERN = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 # Used when a string parameter does not declare its own `pattern`.
@@ -22,6 +31,7 @@ PLACEHOLDER_PATTERN = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 DEFAULT_STRING_PATTERN = r"[A-Za-z0-9_./:@%+=,-]+"
 
 ParamType = Literal["string", "int", "bool", "enum"]
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 
 _TYPE_ALIASES = {
     "string": "string",
@@ -95,6 +105,7 @@ class ServerConfig(BaseModel):
     port: int | None = Field(default=None, ge=1, le=65535)
     identity_file: str | None = None
     known_hosts: str | None = None
+    password: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -285,10 +296,25 @@ class AppConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     api_key: str | None = None
+    log_level: LogLevel = "INFO"
     ssh: SSHConfig = Field(default_factory=SSHConfig)
     http: HTTPConfig = Field(default_factory=HTTPConfig)
     servers: dict[str, ServerConfig]
     commands: dict[str, CommandConfig]
+
+    _base_dir: Path = PrivateAttr(default_factory=Path.cwd)
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _normalize_log_level(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.upper()
+        return value
+
+    @property
+    def base_dir(self) -> Path:
+        """Directory of the loaded config file; relative paths resolve against it."""
+        return self._base_dir
 
     @model_validator(mode="before")
     @classmethod
@@ -335,7 +361,7 @@ class AppConfig(BaseModel):
             not self.api_key or API_KEY_PATTERN.fullmatch(self.api_key) is None
         ):
             raise ValueError(
-                "api_key must be a non-empty bearer token (letters, digits, '-._~+/' and optional '=')"
+                "api_key must be a non-empty token made of printable ASCII without whitespace"
             )
         return self
 
@@ -353,6 +379,8 @@ def load_config(path: str | Path) -> AppConfig:
     if data is None:
         raise ConfigError("config file is empty")
     try:
-        return AppConfig.model_validate(data)
+        config = AppConfig.model_validate(data)
     except ValidationError as exc:
         raise ConfigError("invalid configuration: " + _format_validation_error(exc)) from exc
+    config._base_dir = config_path.resolve().parent
+    return config

@@ -110,6 +110,19 @@ def test_prepare_command_rejects_injection_and_bad_arguments() -> None:
         prepare_command(specs["logs"], {"server": "server1", "container": "web-1", "lines": True})
 
 
+async def test_server_call_tool_logs_success_and_rejection(caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    server = SSHCommandServer(make_config(), FakeRunner())
+
+    with caplog.at_level(logging.INFO, logger="contained_ssh_mcp.server"):
+        await server.call_tool("podman_ps", {"server": "server1"})
+        await server.call_tool("podman_ps", {"server": "server1", "extra": "x"})
+
+    assert "tool podman_ps on server server1 completed with exit_code=0" in caplog.text
+    assert "tool podman_ps rejected: unknown argument(s): extra" in caplog.text
+
+
 async def test_server_call_tool_success() -> None:
     runner = FakeRunner(CommandOutput(exit_code=0, stdout="container-a\n", stderr=""))
     server = SSHCommandServer(make_config(), runner)

@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
+import logging
 import os
 import re
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import asyncssh
 
 from .config import ServerConfig, SSHConfig
 
+logger = logging.getLogger(__name__)
+
 _IPV4_PATTERN = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+_DEFAULT_SSH_PORT = 22
 
 
 class SSHError(RuntimeError):
@@ -53,51 +60,116 @@ def build_redactor(host_to_alias: Mapping[str, str]) -> Callable[[str], str]:
     return redact
 
 
-def build_ssh_argv(
+def _resolve_path(value: str, base_dir: Path) -> Path:
+    path = Path(os.path.expanduser(value))
+    if not path.is_absolute():
+        path = base_dir / path
+    return path
+
+
+def resolve_known_hosts_path(server: ServerConfig, ssh: SSHConfig, base_dir: Path) -> Path:
+    """Return the effective known_hosts path for a server.
+
+    Relative paths and the default resolve against the config directory, so host
+    keys are not stored under the user's home directory by default.
+    """
+    raw = server.known_hosts or ssh.known_hosts
+    if raw:
+        return _resolve_path(raw, base_dir)
+    return base_dir / "known_hosts"
+
+
+def _known_hosts_token(host: str, port: int) -> str:
+    if port != _DEFAULT_SSH_PORT:
+        return f"[{host}]:{port}"
+    return host
+
+
+class _AcceptNewHostKeyClient(asyncssh.SSHClient):
+    """SSH client that trusts and records a host key only when the host is unknown."""
+
+    def __init__(self, known_hosts_path: Path) -> None:
+        self._known_hosts_path = known_hosts_path
+
+    def validate_host_public_key(
+        self, host: str, addr: str, port: int, key: asyncssh.SSHKey
+    ) -> bool:
+        port_arg = None if port == _DEFAULT_SSH_PORT else port
+        known = asyncssh.SSHKnownHosts()
+        if self._known_hosts_path.is_file():
+            known.load(self._known_hosts_path.read_text(encoding="utf-8"))
+        host_keys, *other_matches = known.match(host, addr, port_arg)
+        if host_keys or any(other_matches):
+            # The host already has an entry: never overwrite or accept a different key.
+            return key in host_keys
+        self._record(host, port, key)
+        return True
+
+    def _record(self, host: str, port: int, key: asyncssh.SSHKey) -> None:
+        path = self._known_hosts_path
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        token = _known_hosts_token(host, port)
+        exported = key.export_public_key().decode("ascii")
+        prefix = ""
+        if path.is_file():
+            existing = path.read_text(encoding="utf-8")
+            if existing and not existing.endswith("\n"):
+                prefix = "\n"
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{prefix}{token} {exported}")
+        logger.info("recorded new host key for %s in %s", token, path)
+
+
+def build_connect_options(
     server: ServerConfig,
     ssh: SSHConfig,
-    remote_command: str,
     *,
-    binary: str = "ssh",
-) -> list[str]:
-    """Build the local `ssh` argument vector for a remote command."""
-    argv = [
-        binary,
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        f"ConnectTimeout={ssh.connect_timeout_seconds}",
-        "-o",
-        f"StrictHostKeyChecking={ssh.strict_host_key_checking}",
-    ]
+    base_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Build keyword arguments for `asyncssh.connect`."""
+    base_dir = base_dir or Path.cwd()
+    port = server.port if server.port is not None else ssh.port
+    options: dict[str, Any] = {
+        "host": server.host,
+        "port": port,
+        "connect_timeout": ssh.connect_timeout_seconds,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
 
     user = server.user or ssh.user
     if user:
-        argv += ["-l", user]
+        options["username"] = user
 
-    port = server.port if server.port is not None else ssh.port
-    if port != 22:
-        argv += ["-p", str(port)]
+    if server.password is not None:
+        options["password"] = server.password
 
     identity_file = server.identity_file or ssh.identity_file
     if identity_file:
-        argv += ["-i", os.path.expanduser(identity_file), "-o", "IdentitiesOnly=yes"]
+        options["client_keys"] = [str(_resolve_path(identity_file, base_dir))]
 
-    known_hosts = server.known_hosts or ssh.known_hosts
-    if known_hosts:
-        argv += ["-o", f"UserKnownHostsFile={os.path.expanduser(known_hosts)}"]
+    known_hosts_path = resolve_known_hosts_path(server, ssh, base_dir)
+    # An empty known_hosts value rejects every host key instead of disabling checks.
+    options["known_hosts"] = str(known_hosts_path) if known_hosts_path.is_file() else b""
+    if ssh.strict_host_key_checking == "accept-new":
+        options["client_factory"] = lambda: _AcceptNewHostKeyClient(known_hosts_path)
 
-    argv += [server.host, remote_command]
-    return argv
+    return options
 
 
 class SSHExecutor:
-    """Runs allowlisted remote commands through the local `ssh` client."""
+    """Runs allowlisted remote commands over SSH using AsyncSSH."""
 
-    def __init__(self, ssh: SSHConfig, servers: Mapping[str, ServerConfig], *, binary: str = "ssh") -> None:
+    def __init__(
+        self,
+        ssh: SSHConfig,
+        servers: Mapping[str, ServerConfig],
+        *,
+        base_dir: Path | None = None,
+    ) -> None:
         self._ssh = ssh
         self._servers = dict(servers)
-        self._binary = binary
+        self._base_dir = base_dir or Path.cwd()
         self._redact = build_redactor({server.host: alias for alias, server in self._servers.items()})
 
     async def run(self, alias: str, remote_command: str, timeout_seconds: float) -> CommandOutput:
@@ -105,40 +177,69 @@ class SSHExecutor:
         if server is None:
             raise SSHError(f"unknown server alias: {alias}")
 
-        argv = build_ssh_argv(server, self._ssh, remote_command, binary=self._binary)
+        options = build_connect_options(server, self._ssh, base_dir=self._base_dir)
+        auth = "password" if server.password is not None else (
+            "key" if (server.identity_file or self._ssh.identity_file) else "default"
+        )
+        started = time.monotonic()
+        logger.debug(
+            "server %s: connecting (user=%s, port=%s, auth=%s)",
+            alias,
+            server.user or self._ssh.user or "<default>",
+            options["port"],
+            auth,
+        )
         try:
-            process = await asyncio.create_subprocess_exec(
-                *argv,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except FileNotFoundError as exc:
-            raise SSHError("ssh executable not found") from exc
-        except OSError as exc:
-            raise SSHError(f"failed to start ssh: {exc.strerror or exc}") from exc
-
-        try:
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                process.communicate(), timeout=timeout_seconds
-            )
+            connection = await asyncssh.connect(**options)
         except TimeoutError as exc:
-            await _terminate(process)
-            raise SSHTimeoutError(
-                f"command timed out after {timeout_seconds:g}s on server {alias}"
-            ) from exc
-        except asyncio.CancelledError:
-            await _terminate(process)
-            raise
+            message = (
+                f"SSH connection timed out after {self._ssh.connect_timeout_seconds:g}s "
+                f"on server {alias}"
+            )
+            logger.warning("server %s: %s", alias, message)
+            raise SSHError(message) from exc
+        except (asyncssh.Error, OSError, ValueError) as exc:
+            message = self._describe_error(alias, exc)
+            logger.warning("server %s: %s", alias, message)
+            raise SSHError(message) from exc
 
-        stdout = self._redact(stdout_bytes.decode("utf-8", errors="replace"))
-        stderr = self._redact(stderr_bytes.decode("utf-8", errors="replace"))
-        exit_code = process.returncode if process.returncode is not None else -1
-        return CommandOutput(exit_code=exit_code, stdout=stdout, stderr=stderr)
+        logger.debug("server %s: SSH connection established", alias)
+        async with connection:
+            try:
+                logger.debug("server %s: running command: %s", alias, remote_command)
+                result = await connection.run(remote_command, check=False, timeout=timeout_seconds)
+            except TimeoutError as exc:
+                message = f"command timed out after {timeout_seconds:g}s on server {alias}"
+                logger.warning("server %s: %s", alias, message)
+                raise SSHTimeoutError(message) from exc
+            except (asyncssh.Error, OSError) as exc:
+                message = self._describe_error(alias, exc)
+                logger.warning("server %s: %s", alias, message)
+                raise SSHError(message) from exc
+
+        stdout = _as_text(result.stdout)
+        stderr = _as_text(result.stderr)
+        exit_code = result.exit_status if result.exit_status is not None else -1
+        logger.info(
+            "server %s: command finished with exit_code=%s in %.2fs",
+            alias,
+            exit_code,
+            time.monotonic() - started,
+        )
+        return CommandOutput(
+            exit_code=exit_code,
+            stdout=self._redact(stdout),
+            stderr=self._redact(stderr),
+        )
+
+    def _describe_error(self, alias: str, exc: BaseException) -> str:
+        detail = self._redact(str(exc)).strip() or type(exc).__name__
+        return f"SSH error on server {alias}: {detail}"
 
 
-async def _terminate(process: asyncio.subprocess.Process) -> None:
-    if process.returncode is None:
-        with contextlib.suppress(ProcessLookupError, OSError):
-            process.kill()
-    with contextlib.suppress(Exception):
-        await process.wait()
+def _as_text(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)

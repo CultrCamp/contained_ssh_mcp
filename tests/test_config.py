@@ -138,6 +138,51 @@ def test_invalid_configs_are_rejected(data: dict, message: str) -> None:
     assert message in str(exc_info.value)
 
 
+def test_load_config_sets_base_dir(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        textwrap.dedent(
+            """
+            servers:
+              server1: "192.0.2.10"
+            commands:
+              c: "echo hi"
+            """
+        ),
+        encoding="utf-8",
+    )
+
+    config = load_config(config_path)
+
+    assert config.base_dir == tmp_path.resolve()
+
+
+def test_log_level_defaults_and_normalization() -> None:
+    base = {
+        "servers": {"server1": "192.0.2.10"},
+        "commands": {"c": "echo hi"},
+    }
+    assert AppConfig.model_validate(base).log_level == "INFO"
+    assert AppConfig.model_validate({**base, "log_level": "debug"}).log_level == "DEBUG"
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({**base, "log_level": "verbose"})
+
+
+def test_server_password_and_symbol_api_key_are_accepted() -> None:
+    config = AppConfig.model_validate(
+        {
+            "api_key": "test-token$with%symbols*+=/",
+            "servers": {
+                "mio": {"host": "192.0.2.10", "user": "dietpi", "password": "secret"},
+                "kanata": "192.0.2.11",
+            },
+            "commands": {"podman_ps": "podman ps"},
+        }
+    )
+    assert config.servers["mio"].password == "secret"
+    assert config.servers["kanata"].password is None
+
+
 def test_load_config_error_does_not_echo_secret(tmp_path: Path) -> None:
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
