@@ -1,0 +1,54 @@
+from __future__ import annotations
+
+import json
+import sys
+import textwrap
+from pathlib import Path
+
+from mcp import Client, StdioServerParameters
+
+from ssh_command_mcp.__main__ import main
+
+
+def write_config(path: Path) -> None:
+    path.write_text(
+        textwrap.dedent(
+            """
+            api_key: "test-token"
+            servers:
+              server1: "192.0.2.10"
+            commands:
+              podman_ps:
+                command: "podman ps"
+                servers: ["server1"]
+            """
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_main_returns_2_on_config_error(tmp_path: Path, capsys) -> None:
+    code = main(["--config", str(tmp_path / "missing.yaml"), "--transport", "stdio"])
+    assert code == 2
+    captured = capsys.readouterr()
+    assert "config error" in captured.err
+
+
+async def test_stdio_transport_end_to_end(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    write_config(config_path)
+
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "ssh_command_mcp", "--config", str(config_path), "--transport", "stdio"],
+    )
+
+    async with Client(params) as client:
+        tools = await client.list_tools()
+        bad_call = await client.call_tool("podman_ps", {"server": "unknown"})
+
+    assert [tool.name for tool in tools.tools] == ["podman_ps"]
+    tool_json = json.dumps([tool.model_dump(by_alias=True) for tool in tools.tools])
+    assert "192.0.2.10" not in tool_json
+    assert bad_call.is_error is True
+    assert "server must be one of" in bad_call.content[0].text
