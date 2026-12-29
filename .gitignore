@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Local configuration and secrets
+config.yaml
+config.local.yaml
+*.local.yaml
+known_hosts
+.env
+.env.*
+!.env.example
