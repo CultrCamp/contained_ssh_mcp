@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -14,6 +15,11 @@ from .config import PLACEHOLDER_PATTERN, AppConfig, CommandConfig
 from .ssh import CommandOutput, SSHExecutor, SSHError, SSHTimeoutError
 
 logger = logging.getLogger(__name__)
+
+USAGE_PROMPT_NAME = "usage_guide"
+SERVERS_RESOURCE_URI = "contained-ssh-mcp://servers"
+SERVERS_RESOURCE_NAME = "servers"
+SERVERS_RESOURCE_MIME_TYPE = "application/json"
 
 
 class ParameterError(ValueError):
@@ -108,6 +114,39 @@ def _error_result(message: str) -> CallToolResult:
     return CallToolResult(content=[TextContent(type="text", text=message)], is_error=True)
 
 
+def _escape_markdown_table_cell(value: str) -> str:
+    return " ".join(value.splitlines()).replace("|", r"\|")
+
+
+def build_usage_prompt(tools: list[MCPTool]) -> str:
+    """Build the server usage prompt with a Markdown table of registered tools."""
+    rows = [
+        f"| {_escape_markdown_table_cell(tool.name)} | {_escape_markdown_table_cell(tool.description or '')} |"
+        for tool in tools
+    ]
+    table = "\n".join(["| Tool | Description |", "| --- | --- |", *rows])
+    return (
+        "# contained_ssh_mcp 사용 안내\n\n"
+        "## 사용 방법\n\n"
+        "- `tools/list`로 등록된 도구와 입력 스키마를 확인한 뒤 `tools/call`로 호출합니다.\n"
+        "- 각 도구는 `server` 인자로 대상 서버 alias를 지정합니다. 허용된 alias는 도구 스키마의 `server.enum`을 따릅니다.\n"
+        "- 도구 인자는 스키마의 타입, 패턴, enum, 기본값에 따라 검증되며, 원격 명령에 치환될 때 셸 인용됩니다.\n"
+        "- 성공한 호출은 `server`, `exit_code`, `stdout`, `stderr` 형식의 텍스트로 반환됩니다. "
+        "원격 명령의 종료 코드가 0이 아니어도 `is_error`는 `false`이므로 `exit_code`를 확인해야 합니다.\n"
+        "- Streamable HTTP 전송은 모든 요청에 `Authorization: Bearer <api_key>` 헤더가 필요합니다.\n"
+        f"- 현재 설정에 등록된 관리 대상 서버 alias 목록은 리소스 `{SERVERS_RESOURCE_URI}`에서 읽을 수 있습니다.\n\n"
+        "## 주의사항\n\n"
+        "- `commands`에 등록된 허용 명령만 실행할 수 있으며 임의의 명령 문자열은 실행할 수 없습니다.\n"
+        "- 도구 호출은 실제 원격 서버에서 명령을 실행합니다. 대상 서버 alias와 인자를 확인한 뒤 호출하세요.\n"
+        "- 도구 스키마와 응답에는 서버 alias만 노출되며 host, IP, 사용자, 포트, 비밀번호, 키 경로 등 연결 정보는 노출되지 않습니다.\n"
+        "- 존재하지 않는 도구, 허용되지 않은 서버 alias, 잘못된 인자, SSH 연결 실패 및 timeout은 `is_error: true`로 반환됩니다.\n"
+        "- 명령 timeout 시 SSH 연결은 닫히지만 원격에서 실행 중인 프로세스는 계속 실행 중일 수 있습니다.\n"
+        "- 비밀번호, API 키 등 민감정보를 도구 인자나 프롬프트에 포함하지 마세요.\n\n"
+        "## 제공 도구\n\n"
+        f"{table}\n"
+    )
+
+
 class SSHCommandServer(MCPServer):
     """MCPServer subclass with dynamic, config-driven tools."""
 
@@ -121,6 +160,27 @@ class SSHCommandServer(MCPServer):
         self._runner: CommandRunner = runner or SSHExecutor(
             config.ssh, config.servers, base_dir=config.base_dir
         )
+        self.prompt(
+            name=USAGE_PROMPT_NAME,
+            title="contained_ssh_mcp usage guide",
+            description="서버 사용 방법, 주의사항 및 제공하는 도구 목록을 안내합니다.",
+        )(self._usage_prompt)
+        self.resource(
+            SERVERS_RESOURCE_URI,
+            name=SERVERS_RESOURCE_NAME,
+            title="관리 대상 서버",
+            description=(
+                "현재 설정에 등록된 관리 대상 서버 alias 목록입니다. "
+                "인증정보와 연결 정보는 포함하지 않습니다."
+            ),
+            mime_type=SERVERS_RESOURCE_MIME_TYPE,
+        )(self._servers_resource)
+
+    async def _usage_prompt(self) -> str:
+        return build_usage_prompt(await self.list_tools())
+
+    def _servers_resource(self) -> str:
+        return json.dumps({"servers": list(self._config.servers)}, ensure_ascii=False, indent=2)
 
     async def list_tools(self) -> list[MCPTool]:
         return [

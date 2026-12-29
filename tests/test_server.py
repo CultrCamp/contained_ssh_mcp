@@ -4,13 +4,19 @@ import json
 from typing import Any
 
 import pytest
-from mcp import Client
+from mcp import Client, MCPError
+from mcp.types import Tool as MCPTool
 
 from contained_ssh_mcp.config import AppConfig
 from contained_ssh_mcp.server import (
+    SERVERS_RESOURCE_MIME_TYPE,
+    SERVERS_RESOURCE_NAME,
+    SERVERS_RESOURCE_URI,
+    USAGE_PROMPT_NAME,
     ParameterError,
     SSHCommandServer,
     build_tool_specs,
+    build_usage_prompt,
     format_output,
     prepare_command,
 )
@@ -24,7 +30,12 @@ def make_config() -> AppConfig:
             "ssh": {"command_timeout_seconds": 30},
             "servers": {
                 "server1": "192.0.2.10",
-                "server2": {"host": "192.0.2.11", "user": "ops", "port": 2222},
+                "server2": {
+                    "host": "192.0.2.11",
+                    "user": "ops",
+                    "port": 2222,
+                    "password": "server2-secret",
+                },
             },
             "commands": {
                 "podman_ps": {"command": "podman ps", "servers": ["server1"]},
@@ -172,6 +183,111 @@ async def test_server_call_tool_unknown_tool_and_bad_args() -> None:
 def test_format_output_includes_alias_and_exit_code() -> None:
     text = format_output("server1", CommandOutput(exit_code=2, stdout="out", stderr="err"))
     assert text == "server: server1\nexit_code: 2\nstdout:\nout\nstderr:\nerr"
+
+
+def test_build_usage_prompt_escapes_markdown_table_cells() -> None:
+    tools = [
+        MCPTool(name="first", description="line1\nline2 | pipe", input_schema={"type": "object"}),
+        MCPTool(name="second", description=None, input_schema={"type": "object"}),
+    ]
+
+    text = build_usage_prompt(tools)
+
+    assert "| Tool | Description |" in text
+    assert "| --- | --- |" in text
+    assert "| first | line1 line2 \\| pipe |" in text
+    assert "| second |  |" in text
+    assert "## 사용 방법" in text
+    assert "## 주의사항" in text
+
+
+async def test_server_declares_prompts_and_resources_capabilities() -> None:
+    server = SSHCommandServer(make_config(), FakeRunner())
+
+    async with Client(server) as client:
+        capabilities = client.server_capabilities
+
+    assert capabilities.prompts is not None
+    assert capabilities.resources is not None
+    assert capabilities.tools is not None
+
+
+async def test_usage_prompt_contains_registered_tools() -> None:
+    server = SSHCommandServer(make_config(), FakeRunner())
+    tools = await server.list_tools()
+
+    async with Client(server) as client:
+        listed = await client.list_prompts()
+        result = await client.get_prompt(USAGE_PROMPT_NAME)
+
+    assert [prompt.name for prompt in listed.prompts] == [USAGE_PROMPT_NAME]
+    prompt = listed.prompts[0]
+    assert prompt.description
+    assert prompt.arguments == []
+    assert result.description == prompt.description
+    assert len(result.messages) == 1
+    message = result.messages[0]
+    assert message.role == "user"
+    text = message.content.text
+    for tool in tools:
+        assert f"| {tool.name} | {tool.description} |" in text
+    for value in ("192.0.2.10", "192.0.2.11", "server2-secret", "test-token"):
+        assert value not in text
+
+
+async def test_usage_prompt_is_generated_from_current_tools() -> None:
+    config = AppConfig.model_validate(
+        {
+            "servers": {"server1": "192.0.2.10"},
+            "commands": {
+                "custom_tool": {
+                    "command": "echo hi",
+                    "description": "Custom tool description.",
+                }
+            },
+        }
+    )
+    server = SSHCommandServer(config, FakeRunner())
+
+    async with Client(server) as client:
+        result = await client.get_prompt(USAGE_PROMPT_NAME)
+
+    text = result.messages[0].content.text
+    assert "| custom_tool | Custom tool description. |" in text
+    assert "podman_ps" not in text
+
+
+async def test_servers_resource_exposes_only_aliases() -> None:
+    server = SSHCommandServer(make_config(), FakeRunner())
+
+    async with Client(server) as client:
+        listed = await client.list_resources()
+        result = await client.read_resource(SERVERS_RESOURCE_URI)
+
+    assert [resource.uri for resource in listed.resources] == [SERVERS_RESOURCE_URI]
+    resource = listed.resources[0]
+    assert resource.name == SERVERS_RESOURCE_NAME
+    assert resource.mime_type == SERVERS_RESOURCE_MIME_TYPE
+    assert resource.description
+
+    content = result.contents[0]
+    assert content.mime_type == SERVERS_RESOURCE_MIME_TYPE
+    assert json.loads(content.text) == {"servers": ["server1", "server2"]}
+
+    resource_json = json.dumps(resource.model_dump(by_alias=True))
+    for value in ("192.0.2.10", "192.0.2.11", "ops", "2222", "server2-secret", "test-token"):
+        assert value not in resource_json
+        assert value not in content.text
+
+
+async def test_unknown_prompt_and_resource_return_protocol_errors() -> None:
+    server = SSHCommandServer(make_config(), FakeRunner())
+
+    async with Client(server) as client:
+        with pytest.raises(MCPError):
+            await client.get_prompt("missing_prompt")
+        with pytest.raises(MCPError):
+            await client.read_resource("contained-ssh-mcp://missing")
 
 
 async def test_in_process_mcp_client_round_trip() -> None:

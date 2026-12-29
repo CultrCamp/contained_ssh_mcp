@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import httpx
@@ -15,7 +16,11 @@ from starlette.testclient import TestClient
 
 from contained_ssh_mcp.config import AppConfig
 from contained_ssh_mcp.http import BearerAuthMiddleware, create_http_app
-from contained_ssh_mcp.server import SSHCommandServer
+from contained_ssh_mcp.server import (
+    SERVERS_RESOURCE_URI,
+    USAGE_PROMPT_NAME,
+    SSHCommandServer,
+)
 from contained_ssh_mcp.ssh import CommandOutput
 
 
@@ -86,13 +91,25 @@ async def test_streamable_http_end_to_end() -> None:
     try:
         async with httpx.AsyncClient() as http:
             unauthorized = await http.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+            unauthorized_prompts = await http.post(url, json={"jsonrpc": "2.0", "id": 2, "method": "prompts/list"})
+            unauthorized_resources = await http.post(url, json={"jsonrpc": "2.0", "id": 3, "method": "resources/list"})
         assert unauthorized.status_code == 401
+        assert unauthorized_prompts.status_code == 401
+        assert unauthorized_resources.status_code == 401
 
         async with Client(url, auth=BearerAuth("test-token")) as client:
             tools = await client.list_tools()
+            prompts = await client.list_prompts()
+            prompt_result = await client.get_prompt(USAGE_PROMPT_NAME)
+            resources = await client.list_resources()
+            resource_result = await client.read_resource(SERVERS_RESOURCE_URI)
             result = await client.call_tool("podman_ps", {"server": "server1"})
 
         assert [tool.name for tool in tools.tools] == ["podman_ps"]
+        assert [prompt.name for prompt in prompts.prompts] == [USAGE_PROMPT_NAME]
+        assert "| podman_ps |" in prompt_result.messages[0].content.text
+        assert [resource.uri for resource in resources.resources] == [SERVERS_RESOURCE_URI]
+        assert json.loads(resource_result.contents[0].text) == {"servers": ["server1"]}
         assert result.is_error is False
         assert "ok" in result.content[0].text
         assert runner.calls == [("server1", "podman ps", 30)]

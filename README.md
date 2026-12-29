@@ -9,6 +9,8 @@ MCP 클라이언트가 여러 원격 서버에서 정해진 명령만 실행하�
 - `commands`에 등록한 명령만 MCP 도구로 노출합니다. 임의의 명령 문자열을 받는 도구는 없습니다.
 - MCP 도구 스키마와 응답에는 서버 alias만 나옵니다. host/IP는 YAML에만 저장되고 SSH 실행 직전에 내부에서만 사용합니다.
 - SSH 오류와 원격 출력에 포함된 설정된 host 문자열은 alias로 치환합니다.
+- MCP Prompt `usage_guide`로 서버 사용 방법, 주의사항, 등록된 도구 목록(Markdown 표)을 제공합니다.
+- MCP Resource `contained-ssh-mcp://servers`로 현재 설정에 등록된 관리 대상 서버 alias 목록만 읽기 전용 JSON으로 제공합니다.
 - Streamable HTTP 엔드포인트는 `Authorization: Bearer <api_key>` 헤더를 요구합니다.
 
 ## 요구 사항
@@ -93,6 +95,18 @@ CONTAINER ID  IMAGE  COMMAND  CREATED  STATUS  PORTS  NAMES
 - 존재하지 않는 도구 이름
 - 허용되지 않은 서버 alias, 알 수 없는 인자, 누락된 필수 인자, 타입 또는 패턴 불일치
 - SSH 실행 실패, SSH timeout
+
+### Prompts 및 Resources
+
+MCP Prompts와 Resources를 지원합니다. STDIO와 Streamable HTTP 모두에서 `prompts/list`, `prompts/get`, `resources/list`, `resources/read`를 사용할 수 있으며, Streamable HTTP에서는 다른 요청과 동일하게 Bearer 인증이 필요합니다.
+
+| 종류 | 이름 또는 URI | 내용 |
+| --- | --- | --- |
+| Prompt | `usage_guide` | 서버 사용 방법, 주의사항, 등록된 도구 이름과 Description을 Markdown 표로 제공 |
+| Resource | `contained-ssh-mcp://servers` | 현재 설정에 등록된 관리 대상 서버 alias 목록을 `{"servers": ["server1", ...]}` JSON으로 제공 |
+
+- `usage_guide`의 도구 표는 `prompts/get` 시점에 실제 등록된 도구의 이름과 Description으로 생성됩니다.
+- `contained-ssh-mcp://servers`는 읽기 전용이며 alias만 포함합니다. host, IP, 사용자, 포트, `password`, `identity_file`, `known_hosts`, `api_key` 등 인증정보와 연결 정보는 포함하지 않습니다.
 
 ### 로그
 
@@ -219,7 +233,7 @@ flowchart TD
     Executor -->|"설정된 host를 alias로 치환"| Server
 ```
 
-- `SSHCommandServer`는 설정에서 도구 스키마를 만들고, 인자 검증과 플레이스홀더 치환을 수행합니다.
+- `SSHCommandServer`는 설정에서 도구 스키마를 만들고, 인자 검증과 플레이스홀더 치환을 수행합니다. 설정에서 생성한 `usage_guide` Prompt와 관리 대상 서버 alias만 노출하는 `contained-ssh-mcp://servers` Resource도 함께 등록합니다.
 - `SSHExecutor`는 AsyncSSH로 연결해 명령을 실행하며, 반환 텍스트에서 설정된 host를 alias로 치환합니다.
 - `BearerAuthMiddleware`는 Streamable HTTP 앱의 모든 HTTP 요청에서 Bearer 토큰을 검사합니다.
 
@@ -239,7 +253,7 @@ uv sync
 uv run pytest -q
 ```
 
-테스트는 설정 검증, 파라미터 검증과 셸 인용, host 마스킹, SSH 연결 옵션 구성과 timeout, STDIO 및 Streamable HTTP 왕복을 다룹니다.
+테스트는 설정 검증, 파라미터 검증과 셸 인용, host 마스킹, SSH 연결 옵션 구성과 timeout, STDIO 및 Streamable HTTP 왕복, Prompts와 Resources 탐색·조회를 다룹니다.
 
 ## 제한 사항
 
