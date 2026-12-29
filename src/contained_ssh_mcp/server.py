@@ -26,6 +26,10 @@ class ParameterError(ValueError):
     """Raised when a tool call argument is invalid."""
 
 
+class StructuredOutputError(ValueError):
+    """Raised when command output cannot satisfy the configured outputSchema."""
+
+
 class CommandRunner(Protocol):
     async def run(self, alias: str, remote_command: str, timeout_seconds: float) -> CommandOutput: ...
 
@@ -112,10 +116,28 @@ def format_output(alias: str, output: CommandOutput) -> str:
     return "\n".join(parts)
 
 
+def _schema_requires_data(output_schema: Mapping[str, Any], exit_code: int) -> bool:
+    required = output_schema.get("required")
+    if isinstance(required, list) and "data" in required:
+        return True
+    if_schema = output_schema.get("if")
+    then_schema = output_schema.get("then")
+    if not isinstance(if_schema, Mapping) or not isinstance(then_schema, Mapping):
+        return False
+    properties = if_schema.get("properties")
+    if not isinstance(properties, Mapping):
+        return False
+    exit_rule = properties.get("exit_code")
+    if not isinstance(exit_rule, Mapping) or exit_rule.get("const") != exit_code:
+        return False
+    then_required = then_schema.get("required")
+    return isinstance(then_required, list) and "data" in then_required
+
+
 def build_structured_content(
     alias: str,
     output: CommandOutput,
-    output_schema: Mapping[str, Any] | None,
+    output_schema: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Build structured tool output matching the configured outputSchema envelope."""
     structured: dict[str, Any] = {
@@ -124,14 +146,16 @@ def build_structured_content(
         "stdout": output.stdout,
         "stderr": output.stderr,
     }
-    if output_schema is None:
-        return structured
     properties = output_schema.get("properties")
-    if isinstance(properties, Mapping) and "data" in properties:
-        try:
-            structured["data"] = json.loads(output.stdout)
-        except (json.JSONDecodeError, TypeError):
-            pass
+    if not (isinstance(properties, Mapping) and "data" in properties):
+        return structured
+    try:
+        structured["data"] = json.loads(output.stdout)
+    except json.JSONDecodeError as exc:
+        if _schema_requires_data(output_schema, output.exit_code):
+            raise StructuredOutputError(
+                f"stdout is not valid JSON for outputSchema 'data' on server {alias}"
+            ) from exc
     return structured
 
 
@@ -159,7 +183,8 @@ def build_usage_prompt(tools: list[MCPTool]) -> str:
         "- 성공한 호출은 `server`, `exit_code`, `stdout`, `stderr` 형식의 텍스트로 반환됩니다. "
         "원격 명령의 종료 코드가 0이 아니어도 `is_error`는 `false`이므로 `exit_code`를 확인해야 합니다.\n"
         "- 도구에 `outputSchema`가 정의된 경우 `tools/list`에 노출되며, 성공한 호출은 `server`, `exit_code`, `stdout`, `stderr`와 "
-        "stdout JSON을 파싱한 `data`(스키마에 `data` 속성이 있는 경우)를 `structuredContent`로도 반환합니다.\n"
+        "stdout JSON을 파싱한 `data`(스키마에 `data` 속성이 있는 경우)를 `structuredContent`로도 반환합니다. "
+        "스키마가 `data`를 요구하는데 stdout이 유효한 JSON이 아니면 `is_error: true`로 반환됩니다.\n"
         "- Streamable HTTP 전송은 모든 요청에 `Authorization: Bearer <api_key>` 헤더가 필요합니다.\n"
         f"- 현재 설정에 등록된 관리 대상 서버 alias 목록은 리소스 `{SERVERS_RESOURCE_URI}`에서 읽을 수 있습니다.\n\n"
         "## 주의사항\n\n"
@@ -265,12 +290,19 @@ class SSHCommandServer(MCPServer):
             server_alias,
             output.exit_code,
         )
-        result = CallToolResult(
+        structured_content = None
+        if spec.output_schema is not None:
+            try:
+                structured_content = build_structured_content(
+                    server_alias, output, spec.output_schema
+                )
+            except StructuredOutputError as exc:
+                logger.warning(
+                    "tool %s on server %s failed outputSchema: %s", name, server_alias, exc
+                )
+                return _error_result(str(exc))
+        return CallToolResult(
             content=[TextContent(type="text", text=format_output(server_alias, output))],
+            structured_content=structured_content,
             is_error=False,
         )
-        if spec.output_schema is not None:
-            result.structured_content = build_structured_content(
-                server_alias, output, spec.output_schema
-            )
-        return result

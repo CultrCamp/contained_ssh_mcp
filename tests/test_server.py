@@ -266,6 +266,19 @@ async def test_output_schema_omits_data_when_stdout_is_not_json() -> None:
     }
 
 
+async def test_output_schema_returns_error_when_required_data_is_not_json() -> None:
+    runner = FakeRunner(CommandOutput(exit_code=0, stdout="not json", stderr=""))
+    server = SSHCommandServer(make_output_schema_config(), runner)
+
+    async with Client(server) as client:
+        await client.list_tools()
+        result = await client.call_tool("json_cmd", {"server": "server1"})
+
+    assert result.is_error is True
+    assert "stdout is not valid JSON" in result.content[0].text
+    assert result.structured_content is None
+
+
 def test_format_output_includes_alias_and_exit_code() -> None:
     text = format_output("server1", CommandOutput(exit_code=2, stdout="out", stderr="err"))
     assert text == "server: server1\nexit_code: 2\nstdout:\nout\nstderr:\nerr"

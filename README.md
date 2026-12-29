@@ -91,7 +91,7 @@ stdout:
 CONTAINER ID  IMAGE  COMMAND  CREATED  STATUS  PORTS  NAMES
 ```
 
-명령에 `outputSchema`가 정의된 경우 성공한 호출은 `structuredContent`도 함께 반환합니다. 항상 `server`, `exit_code`, `stdout`, `stderr`를 포함하며, `outputSchema`의 `properties`에 `data`가 있으면 `stdout`을 JSON으로 파싱해 `data`에 담습니다. `stdout`이 JSON이 아니면 `data`는 생략됩니다.
+명령에 `outputSchema`가 정의된 경우 성공한 호출은 `structuredContent`도 함께 반환합니다. 항상 `server`, `exit_code`, `stdout`, `stderr`를 포함하며, `outputSchema`의 `properties`에 `data`가 있으면 `stdout`을 JSON으로 파싱해 `data`에 담습니다. `stdout`이 JSON이 아니고 스키마가 해당 결과에 `data`를 요구하지 않으면 `data`는 생략되며, 요구하면 `is_error: true`로 오류를 반환합니다.
 
 원격 명령이 0이 아닌 종료 코드로 끝나도 실행 자체는 완료된 것으로 보고 `is_error`를 `false`로 두며 `exit_code`에 값을 담습니다. 다음 오류는 `is_error: true`로 반환됩니다.
 
