@@ -8,6 +8,7 @@ MCP 클라이언트가 여러 원격 서버에서 정해진 명령만 실행하�
 
 - `commands`에 등록한 명령만 MCP 도구로 노출합니다. 임의의 명령 문자열을 받는 도구는 없습니다.
 - MCP 도구 스키마와 응답에는 서버 alias만 나옵니다. host/IP는 YAML에만 저장되고 SSH 실행 직전에 내부에서만 사용합니다.
+- 명령에 `outputSchema`(JSON Schema)를 정의하면 `tools/list` 도구 정의에 포함되고, 성공한 호출은 `structuredContent`로도 결과를 반환합니다.
 - SSH 오류와 원격 출력에 포함된 설정된 host 문자열은 alias로 치환합니다.
 - MCP Prompt `usage_guide`로 서버 사용 방법, 주의사항, 등록된 도구 목록(Markdown 표)을 제공합니다.
 - MCP Resource `contained-ssh-mcp://servers`로 현재 설정에 등록된 관리 대상 서버 alias 목록만 읽기 전용 JSON으로 제공합니다.
@@ -89,6 +90,8 @@ exit_code: 0
 stdout:
 CONTAINER ID  IMAGE  COMMAND  CREATED  STATUS  PORTS  NAMES
 ```
+
+명령에 `outputSchema`가 정의된 경우 성공한 호출은 `structuredContent`도 함께 반환합니다. 항상 `server`, `exit_code`, `stdout`, `stderr`를 포함하며, `outputSchema`의 `properties`에 `data`가 있으면 `stdout`을 JSON으로 파싱해 `data`에 담습니다. `stdout`이 JSON이 아니고 스키마가 해당 결과에 `data`를 요구하지 않으면 `data`는 생략되며, 요구하면 `is_error: true`로 오류를 반환합니다.
 
 원격 명령이 0이 아닌 종료 코드로 끝나도 실행 자체는 완료된 것으로 보고 `is_error`를 `false`로 두며 `exit_code`에 값을 담습니다. 다음 오류는 `is_error: true`로 반환됩니다.
 
@@ -205,8 +208,11 @@ commands:
 | `commands.<name>.parameters` | `{}` | No | 파라미터 정의. `image_name: "string"` 축약형 또는 `{type, pattern, enum, default, description}` 객체 |
 | `commands.<name>.description` | 명령 템플릿 기반 문구 | No | 도구 설명 |
 | `commands.<name>.timeout_seconds` | `ssh.command_timeout_seconds` | No | 명령별 timeout |
+| `commands.<name>.outputSchema` | — | No | 도구 출력 JSON Schema. 정의하면 `tools/list`에 `outputSchema`로 노출하고 성공한 `tools/call` 응답에 `structuredContent`를 포함 |
 
 `commands.<name>`은 도구 이름이며 `[A-Za-z0-9._-]{1,128}`만 허용합니다. 정의한 모든 파라미터는 명령에서 사용해야 하고, 명령의 모든 플레이스홀더는 파라미터로 정의해야 합니다.
+
+`outputSchema`는 `server`, `exit_code`, `stdout`, `stderr`와 선택적 `data`(stdout JSON 파싱 결과)를 기술하는 JSON Schema입니다. 예시는 [config.example.yaml](config.example.yaml)에 있습니다.
 
 ### parameters
 
@@ -253,7 +259,7 @@ uv sync
 uv run pytest -q
 ```
 
-테스트는 설정 검증, 파라미터 검증과 셸 인용, host 마스킹, SSH 연결 옵션 구성과 timeout, STDIO 및 Streamable HTTP 왕복, Prompts와 Resources 탐색·조회를 다룹니다.
+테스트는 설정 검증, 파라미터 검증과 셸 인용, host 마스킹, SSH 연결 옵션 구성과 timeout, STDIO 및 Streamable HTTP 왕복, Prompts와 Resources 탐색·조회, `outputSchema` 노출과 `structuredContent` 반환을 다룹니다.
 
 ## 제한 사항
 

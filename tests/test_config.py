@@ -207,8 +207,54 @@ def test_missing_file_raises_config_error(tmp_path: Path) -> None:
         load_config(tmp_path / "missing.yaml")
 
 
+def test_output_schema_is_parsed() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "server": {"type": "string"},
+            "exit_code": {"type": "integer"},
+            "stdout": {"type": "string"},
+            "stderr": {"type": "string"},
+        },
+        "required": ["server", "exit_code", "stdout", "stderr"],
+        "additionalProperties": False,
+    }
+    config = AppConfig.model_validate(
+        {
+            "servers": {"server1": "192.0.2.10"},
+            "commands": {
+                "cmd": {
+                    "command": "echo hi",
+                    "outputSchema": schema,
+                }
+            },
+        }
+    )
+    command = config.commands["cmd"]
+    assert command.output_schema == schema
+    assert command.model_dump(by_alias=True)["outputSchema"] == schema
+
+
+def test_output_schema_must_be_a_mapping() -> None:
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate(
+            {
+                "servers": {"server1": "192.0.2.10"},
+                "commands": {
+                    "cmd": {
+                        "command": "echo hi",
+                        "outputSchema": ["not", "an", "object"],
+                    }
+                },
+            }
+        )
+
+
 def test_example_config_is_valid() -> None:
     example = Path(__file__).resolve().parents[1] / "config.example.yaml"
     config = load_config(example)
     assert list(config.servers) == ["server1", "server2"]
     assert list(config.commands) == ["podman_ps", "podman_inspect", "podman_logs"]
+    assert config.commands["podman_ps"].output_schema is not None
+    assert config.commands["podman_ps"].output_schema["properties"]["data"]["type"] == "array"
+    assert config.commands["podman_logs"].output_schema is not None
