@@ -234,6 +234,7 @@ class CommandConfig(BaseModel):
     parameters: dict[str, ParameterSpec] = Field(default_factory=dict)
     description: str | None = None
     timeout_seconds: int | None = Field(default=None, ge=1, le=3600)
+    output_schema: dict[str, Any] | None = Field(default=None, alias="outputSchema")
 
     @model_validator(mode="before")
     @classmethod

@@ -180,6 +180,92 @@ async def test_server_call_tool_unknown_tool_and_bad_args() -> None:
     assert bad_args.is_error is True
 
 
+def output_schema_with_data() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {
+            "server": {"type": "string"},
+            "exit_code": {"type": "integer"},
+            "stdout": {"type": "string"},
+            "stderr": {"type": "string"},
+            "data": {"type": "array", "items": {"type": "object"}},
+        },
+        "required": ["server", "exit_code", "stdout", "stderr"],
+        "additionalProperties": False,
+        "if": {
+            "properties": {"exit_code": {"const": 0}},
+            "required": ["exit_code"],
+        },
+        "then": {"required": ["data"]},
+    }
+
+
+def make_output_schema_config() -> AppConfig:
+    return AppConfig.model_validate(
+        {
+            "servers": {"server1": "192.0.2.10"},
+            "commands": {
+                "json_cmd": {
+                    "command": "echo '[]'",
+                    "description": "Return JSON output.",
+                    "outputSchema": output_schema_with_data(),
+                },
+                "text_cmd": {
+                    "command": "echo hi",
+                    "description": "Return text output.",
+                },
+            },
+        }
+    )
+
+
+async def test_output_schema_is_exposed_and_structured_content_returned() -> None:
+    stdout = '[{"name": "web-1"}]\n'
+    runner = FakeRunner(CommandOutput(exit_code=0, stdout=stdout, stderr=""))
+    server = SSHCommandServer(make_output_schema_config(), runner)
+
+    async with Client(server) as client:
+        listed = await client.list_tools()
+        result = await client.call_tool("json_cmd", {"server": "server1"})
+        text_result = await client.call_tool("text_cmd", {"server": "server1"})
+
+    tools = {tool.name: tool for tool in listed.tools}
+    dumped = tools["json_cmd"].model_dump(by_alias=True)
+    assert "inputSchema" in dumped
+    assert dumped["outputSchema"] == output_schema_with_data()
+    assert tools["text_cmd"].output_schema is None
+
+    assert result.is_error is False
+    assert result.structured_content == {
+        "server": "server1",
+        "exit_code": 0,
+        "stdout": stdout,
+        "stderr": "",
+        "data": [{"name": "web-1"}],
+    }
+    assert result.content[0].text == f"server: server1\nexit_code: 0\nstdout:\n{stdout}"
+
+    assert text_result.is_error is False
+    assert text_result.structured_content is None
+
+
+async def test_output_schema_omits_data_when_stdout_is_not_json() -> None:
+    runner = FakeRunner(CommandOutput(exit_code=1, stdout="error text", stderr="failed"))
+    server = SSHCommandServer(make_output_schema_config(), runner)
+
+    async with Client(server) as client:
+        await client.list_tools()
+        result = await client.call_tool("json_cmd", {"server": "server1"})
+
+    assert result.is_error is False
+    assert result.structured_content == {
+        "server": "server1",
+        "exit_code": 1,
+        "stdout": "error text",
+        "stderr": "failed",
+    }
+
+
 def test_format_output_includes_alias_and_exit_code() -> None:
     text = format_output("server1", CommandOutput(exit_code=2, stdout="out", stderr="err"))
     assert text == "server: server1\nexit_code: 2\nstdout:\nout\nstderr:\nerr"

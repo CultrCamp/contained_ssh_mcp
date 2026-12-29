@@ -30,23 +30,184 @@ servers:
     # password: "change-me"       # alternative to identity_file; stored in plaintext
 
 commands:
+  # Podman
   podman_ps:
-    command: "podman ps"
-    servers: ["server1"]       # omit or [] = all servers
-    description: "List containers on server1."
+    command: "sudo -n podman ps -a --format=json"
+    description: "List all containers including stopped containers"
+    outputSchema:
+      type: object
+      properties:
+        server:
+          type: string
+          description: Server identifier used for the SSH command.
+        exit_code:
+          type: integer
+          description: Remote command exit status.
+        stdout:
+          type: string
+          description: Standard output; empty string if absent.
+        stderr:
+          type: string
+          description: Standard error; empty string if absent.
+        data:
+          type: array
+          items:
+            type: object
+          description: 'Parsed JSON from stdout: List all containers including stopped containers.'
+      required:
+      - server
+      - exit_code
+      - stdout
+      - stderr
+      additionalProperties: false
+      if:
+        properties:
+          exit_code:
+            const: 0
+        required:
+        - exit_code
+      then:
+        required:
+        - data
+
   podman_inspect:
-    command: "podman inspect {image_name}"
+    command: >-
+      sudo -n podman container inspect
+      --format '{"Name":{{json .Name}},"ImageName":{{json .ImageName}},"State":{{json .State}},"RestartCount":{{json .RestartCount}},"Mounts":{{json .Mounts}},"NetworkSettings":{{json .NetworkSettings}}}'
+      -- {container}
+    description: "Inspect container configuration and runtime details"
     parameters:
-      image_name:
+      container:
         type: "string"
-        description: "Container name or image reference."
-        pattern: "[A-Za-z0-9_./:@%+=,-]+"
+        pattern: "^[A-Za-z0-9_][A-Za-z0-9_./:@%+=,-]*$"
+    outputSchema:
+      type: object
+      properties:
+        server:
+          type: string
+          description: Server identifier used for the SSH command.
+        exit_code:
+          type: integer
+          description: Remote command exit status.
+        stdout:
+          type: string
+          description: Standard output; empty string if absent.
+        stderr:
+          type: string
+          description: Standard error; empty string if absent.
+        data:
+          type: object
+          properties:
+            Name:
+              type: string
+            ImageName:
+              type: string
+            State:
+              type: object
+              properties:
+                Status:
+                  type: string
+                Running:
+                  type: boolean
+                Paused:
+                  type: boolean
+                Restarting:
+                  type: boolean
+                OOMKilled:
+                  type: boolean
+                Dead:
+                  type: boolean
+                ExitCode:
+                  type: integer
+                StartedAt:
+                  type: string
+                FinishedAt:
+                  type: string
+                Health:
+                  type:
+                  - object
+                  - 'null'
+            RestartCount:
+              type: integer
+            Mounts:
+              type:
+              - array
+              - 'null'
+              items:
+                type: object
+                properties:
+                  Type:
+                    type: string
+                  Source:
+                    type: string
+                  Destination:
+                    type: string
+                  RW:
+                    type: boolean
+            NetworkSettings:
+              type: object
+              properties:
+                Ports:
+                  type:
+                  - object
+                  - 'null'
+                Networks:
+                  type:
+                  - object
+                  - 'null'
+          required:
+          - Name
+          - ImageName
+          - State
+          - RestartCount
+          - Mounts
+          - NetworkSettings
+          additionalProperties: false
+          description: 'Parsed JSON from stdout: Inspect container configuration and runtime details.'
+      required:
+      - server
+      - exit_code
+      - stdout
+      - stderr
+      additionalProperties: false
+      if:
+        properties:
+          exit_code:
+            const: 0
+        required:
+        - exit_code
+      then:
+        required:
+        - data
+
   podman_logs:
-    command: "podman logs --tail {lines} {container}"
+    command: "sudo -n podman logs --tail {lines} -- {container}"
+    description: "Show container logs"
     parameters:
       lines:
         type: "int"
         default: 100
       container:
         type: "string"
-        pattern: "[a-z0-9-]+"
+        pattern: "^[A-Za-z0-9_][A-Za-z0-9_./:@%+=,-]*$"
+    outputSchema:
+      type: object
+      properties:
+        server:
+          type: string
+          description: Server identifier used for the SSH command.
+        exit_code:
+          type: integer
+          description: Remote command exit status.
+        stdout:
+          type: string
+          description: Standard output; empty string if absent.
+        stderr:
+          type: string
+          description: Standard error; empty string if absent.
+      required:
+      - server
+      - exit_code
+      - stdout
+      - stderr
+      additionalProperties: false

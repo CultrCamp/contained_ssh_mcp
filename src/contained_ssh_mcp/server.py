@@ -35,6 +35,7 @@ class ToolSpec:
     name: str
     description: str
     input_schema: dict[str, Any]
+    output_schema: dict[str, Any] | None
     command: CommandConfig
     allowed_servers: tuple[str, ...]
 
@@ -67,6 +68,7 @@ def build_tool_specs(config: AppConfig) -> dict[str, ToolSpec]:
             name=name,
             description=description,
             input_schema=schema,
+            output_schema=command.output_schema,
             command=command,
             allowed_servers=allowed,
         )
@@ -110,6 +112,29 @@ def format_output(alias: str, output: CommandOutput) -> str:
     return "\n".join(parts)
 
 
+def build_structured_content(
+    alias: str,
+    output: CommandOutput,
+    output_schema: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Build structured tool output matching the configured outputSchema envelope."""
+    structured: dict[str, Any] = {
+        "server": alias,
+        "exit_code": output.exit_code,
+        "stdout": output.stdout,
+        "stderr": output.stderr,
+    }
+    if output_schema is None:
+        return structured
+    properties = output_schema.get("properties")
+    if isinstance(properties, Mapping) and "data" in properties:
+        try:
+            structured["data"] = json.loads(output.stdout)
+        except (json.JSONDecodeError, TypeError):
+            pass
+    return structured
+
+
 def _error_result(message: str) -> CallToolResult:
     return CallToolResult(content=[TextContent(type="text", text=message)], is_error=True)
 
@@ -133,6 +158,8 @@ def build_usage_prompt(tools: list[MCPTool]) -> str:
         "- 도구 인자는 스키마의 타입, 패턴, enum, 기본값에 따라 검증되며, 원격 명령에 치환될 때 셸 인용됩니다.\n"
         "- 성공한 호출은 `server`, `exit_code`, `stdout`, `stderr` 형식의 텍스트로 반환됩니다. "
         "원격 명령의 종료 코드가 0이 아니어도 `is_error`는 `false`이므로 `exit_code`를 확인해야 합니다.\n"
+        "- 도구에 `outputSchema`가 정의된 경우 `tools/list`에 노출되며, 성공한 호출은 `server`, `exit_code`, `stdout`, `stderr`와 "
+        "stdout JSON을 파싱한 `data`(스키마에 `data` 속성이 있는 경우)를 `structuredContent`로도 반환합니다.\n"
         "- Streamable HTTP 전송은 모든 요청에 `Authorization: Bearer <api_key>` 헤더가 필요합니다.\n"
         f"- 현재 설정에 등록된 관리 대상 서버 alias 목록은 리소스 `{SERVERS_RESOURCE_URI}`에서 읽을 수 있습니다.\n\n"
         "## 주의사항\n\n"
@@ -188,6 +215,7 @@ class SSHCommandServer(MCPServer):
                 name=spec.name,
                 description=spec.description,
                 input_schema=spec.input_schema,
+                output_schema=spec.output_schema,
             )
             for spec in self._tools.values()
         ]
@@ -237,7 +265,12 @@ class SSHCommandServer(MCPServer):
             server_alias,
             output.exit_code,
         )
-        return CallToolResult(
+        result = CallToolResult(
             content=[TextContent(type="text", text=format_output(server_alias, output))],
             is_error=False,
         )
+        if spec.output_schema is not None:
+            result.structured_content = build_structured_content(
+                server_alias, output, spec.output_schema
+            )
+        return result
