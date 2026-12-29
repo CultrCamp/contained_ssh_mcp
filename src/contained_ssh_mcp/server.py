@@ -175,26 +175,26 @@ def build_usage_prompt(tools: list[MCPTool]) -> str:
     ]
     table = "\n".join(["| Tool | Description |", "| --- | --- |", *rows])
     return (
-        "# contained_ssh_mcp 사용 안내\n\n"
-        "## 사용 방법\n\n"
-        "- `tools/list`로 등록된 도구와 입력 스키마를 확인한 뒤 `tools/call`로 호출합니다.\n"
-        "- 각 도구는 `server` 인자로 대상 서버 alias를 지정합니다. 허용된 alias는 도구 스키마의 `server.enum`을 따릅니다.\n"
-        "- 도구 인자는 스키마의 타입, 패턴, enum, 기본값에 따라 검증되며, 원격 명령에 치환될 때 셸 인용됩니다.\n"
-        "- 성공한 호출은 `server`, `exit_code`, `stdout`, `stderr` 형식의 텍스트로 반환됩니다. "
-        "원격 명령의 종료 코드가 0이 아니어도 `is_error`는 `false`이므로 `exit_code`를 확인해야 합니다.\n"
-        "- 도구에 `outputSchema`가 정의된 경우 `tools/list`에 노출되며, 성공한 호출은 `server`, `exit_code`, `stdout`, `stderr`와 "
-        "stdout JSON을 파싱한 `data`(스키마에 `data` 속성이 있는 경우)를 `structuredContent`로도 반환합니다. "
-        "스키마가 `data`를 요구하는데 stdout이 유효한 JSON이 아니면 `is_error: true`로 반환됩니다.\n"
-        "- Streamable HTTP 전송은 모든 요청에 `Authorization: Bearer <api_key>` 헤더가 필요합니다.\n"
-        f"- 현재 설정에 등록된 관리 대상 서버 alias 목록은 리소스 `{SERVERS_RESOURCE_URI}`에서 읽을 수 있습니다.\n\n"
-        "## 주의사항\n\n"
-        "- `commands`에 등록된 허용 명령만 실행할 수 있으며 임의의 명령 문자열은 실행할 수 없습니다.\n"
-        "- 도구 호출은 실제 원격 서버에서 명령을 실행합니다. 대상 서버 alias와 인자를 확인한 뒤 호출하세요.\n"
-        "- 도구 스키마와 응답에는 서버 alias만 노출되며 host, IP, 사용자, 포트, 비밀번호, 키 경로 등 연결 정보는 노출되지 않습니다.\n"
-        "- 존재하지 않는 도구, 허용되지 않은 서버 alias, 잘못된 인자, SSH 연결 실패 및 timeout은 `is_error: true`로 반환됩니다.\n"
-        "- 명령 timeout 시 SSH 연결은 닫히지만 원격에서 실행 중인 프로세스는 계속 실행 중일 수 있습니다.\n"
-        "- 비밀번호, API 키 등 민감정보를 도구 인자나 프롬프트에 포함하지 마세요.\n\n"
-        "## 제공 도구\n\n"
+        "# contained_ssh_mcp usage guide\n\n"
+        "## Usage\n\n"
+        "- Use `tools/list` to inspect the registered tools and their input schemas, then invoke them with `tools/call`.\n"
+        "- Each tool takes a `server` argument naming the target server alias. Allowed aliases follow `server.enum` in the tool schema.\n"
+        "- Tool arguments are validated against the schema's type, pattern, enum, and default, and are shell-quoted when substituted into the remote command.\n"
+        "- A successful call returns text in the `server`, `exit_code`, `stdout`, `stderr` format. "
+        "Even when the remote command exits with a non-zero code, `is_error` is `false`, so check `exit_code`.\n"
+        "- When a tool defines `outputSchema`, it is exposed in `tools/list`, and a successful call also returns `structuredContent` containing `server`, `exit_code`, `stdout`, `stderr`, and "
+        "`data` parsed from stdout JSON (when the schema has a `data` property). "
+        "If the schema requires `data` but stdout is not valid JSON, the result is returned with `is_error: true`.\n"
+        "- The Streamable HTTP transport requires an `Authorization: Bearer <api_key>` header on every request.\n"
+        f"- The list of managed server aliases in the current configuration is available from the resource `{SERVERS_RESOURCE_URI}`.\n\n"
+        "## Cautions\n\n"
+        "- Only allowlisted commands registered under `commands` can be executed; arbitrary command strings cannot be run.\n"
+        "- Tool calls execute commands on real remote servers. Verify the target server alias and arguments before calling.\n"
+        "- Tool schemas and responses expose only server aliases; connection details such as host, IP, user, port, password, and key paths are never exposed.\n"
+        "- Unknown tools, disallowed server aliases, invalid arguments, SSH connection failures, and timeouts are returned with `is_error: true`.\n"
+        "- On command timeout the SSH connection is closed, but processes still running on the remote host may continue to run.\n"
+        "- Do not include sensitive information such as passwords or API keys in tool arguments or prompts.\n\n"
+        "## Provided tools\n\n"
         f"{table}\n"
     )
 
@@ -215,15 +215,15 @@ class SSHCommandServer(MCPServer):
         self.prompt(
             name=USAGE_PROMPT_NAME,
             title="contained_ssh_mcp usage guide",
-            description="서버 사용 방법, 주의사항 및 제공하는 도구 목록을 안내합니다.",
+            description="Explains how to use the server, cautions, and the list of provided tools.",
         )(self._usage_prompt)
         self.resource(
             SERVERS_RESOURCE_URI,
             name=SERVERS_RESOURCE_NAME,
-            title="관리 대상 서버",
+            title="Managed servers",
             description=(
-                "현재 설정에 등록된 관리 대상 서버 alias 목록입니다. "
-                "인증정보와 연결 정보는 포함하지 않습니다."
+                "List of managed server aliases registered in the current configuration. "
+                "Does not include credentials or connection details."
             ),
             mime_type=SERVERS_RESOURCE_MIME_TYPE,
         )(self._servers_resource)

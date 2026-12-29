@@ -296,8 +296,8 @@ def test_build_usage_prompt_escapes_markdown_table_cells() -> None:
     assert "| --- | --- |" in text
     assert "| first | line1 line2 \\| pipe |" in text
     assert "| second |  |" in text
-    assert "## 사용 방법" in text
-    assert "## 주의사항" in text
+    assert "## Usage" in text
+    assert "## Cautions" in text
 
 
 async def test_server_declares_prompts_and_resources_capabilities() -> None:
